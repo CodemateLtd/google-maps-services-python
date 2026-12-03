@@ -32,6 +32,7 @@ class AddressValidationTest(TestCase):
         self.client = googlemaps.Client(self.key)
 
     def test_enable_usps_cass_serialization(self):
+        endpoint = "https://addressvalidation.googleapis.com/v1:validateAddress"
         address = {
             "addressLines": ["1600 Amphitheatre Parkway"],
             "regionCode": "US",
@@ -51,7 +52,7 @@ class AddressValidationTest(TestCase):
                 with responses.RequestsMock() as http:
                     http.add(
                         responses.POST,
-                        "https://addressvalidation.googleapis.com/v1:validateAddress",
+                        endpoint,
                         json={"result": {}},
                         status=200,
                     )
@@ -63,5 +64,7 @@ class AddressValidationTest(TestCase):
                         **kwargs
                     )
 
-                    body = json.loads(http.calls[0].request.body)
+                    request = http.calls[0].request
+                    self.assertURLEqual("%s?key=%s" % (endpoint, self.key), request.url)
+                    body = json.loads(request.body)
                     self.assertEqual(expected, body)
