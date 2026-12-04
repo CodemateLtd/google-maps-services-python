@@ -111,7 +111,9 @@ class Client:
 
         :param retry_over_query_limit: If True, requests that result in an
             HTTP 429 or a response indicating the query rate limit was exceeded
-            will be retried. Defaults to True.
+            will be retried. For HTTP 429, the client waits at least as long as
+            a valid Retry-After header specifies, within the retry timeout.
+            Defaults to True.
         :type retry_over_query_limit: bool
 
         :param experience_id: The value for the HTTP header field name
@@ -240,7 +242,7 @@ class Client:
     def _request(self, url, params, first_request_time=None, retry_counter=0,
              base_url=None, accepts_clientid=True,
              extract_body=None, requests_kwargs=None, post_json=None,
-             retry_delay=None):
+             retry_after=None):
         """Performs HTTP GET/POST with credentials, returning the body as
         JSON.
 
@@ -275,10 +277,10 @@ class Client:
             per-request basis.
         :type requests_kwargs: dict
 
-        :param retry_delay: Internal delay in seconds for the next HTTP 429
-            retry, including Retry-After or jittered backoff. None retains the
-            existing backoff behavior for other retryable responses.
-        :type retry_delay: float
+        :param retry_after: Minimum delay in seconds for the next HTTP 429
+            retry, or zero without a valid Retry-After header. None means the
+            retry was not triggered by HTTP 429.
+        :type retry_after: float
 
         :raises ApiError: when the API returns an error.
         :raises Timeout: if the request timed out.
@@ -297,19 +299,16 @@ class Client:
             raise googlemaps.exceptions.Timeout()
 
         if retry_counter > 0:
-            if retry_delay is None:
-                # 0.5 * (1.5 ^ i) is an increased sleep time of 1.5x per
-                # iteration, starting at 0.5s for the first retry.
-                delay_seconds = 0.5 * 1.5 ** (retry_counter - 1)
-
-                # Jitter this value by 50% and pause.
-                time.sleep(delay_seconds * (random.random() + 0.5))
-            else:
+            # Start at 0.5s, increase by 1.5x per retry, and jitter by 50%.
+            delay_seconds = 0.5 * 1.5 ** (retry_counter - 1)
+            delay_seconds *= random.random() + 0.5
+            if retry_after is not None:
                 # HTTP 429 waits must fit within the remaining retry budget.
                 remaining = (self.retry_timeout - elapsed).total_seconds()
                 if remaining <= 0:
                     raise googlemaps.exceptions.Timeout()
-                time.sleep(min(retry_delay, remaining))
+                delay_seconds = min(max(delay_seconds, retry_after), remaining)
+            time.sleep(delay_seconds)
 
         authed_url = self._generate_auth_url(url, params, accepts_clientid)
 
@@ -343,25 +342,22 @@ class Client:
             if not self.retry_over_query_limit:
                 raise googlemaps.exceptions.HTTPError(response.status_code)
 
-            retry_after = response.headers.get("Retry-After", "").strip()
-            retry_delay = None
-            if re.match(r"^[0-9]+$", retry_after):
-                retry_delay = float(retry_after)
+            retry_after_header = response.headers.get("Retry-After", "").strip()
+            retry_after = 0
+            if re.match(r"^[0-9]+$", retry_after_header):
+                retry_after = float(retry_after_header)
             else:
                 try:
-                    retry_date = parsedate_tz(retry_after)
+                    retry_date = parsedate_tz(retry_after_header)
                     if retry_date is not None:
-                        retry_delay = max(0, mktime_tz(retry_date) - time.time())
+                        retry_after = max(0, mktime_tz(retry_date) - time.time())
                 except (TypeError, ValueError, OverflowError):
                     pass
-
-            if retry_delay is None:
-                retry_delay = 0.5 * 1.5 ** retry_counter * (random.random() + 0.5)
 
             return self._request(url, params, first_request_time,
                                  retry_counter + 1, base_url, accepts_clientid,
                                  extract_body, requests_kwargs, post_json,
-                                 retry_delay=retry_delay)
+                                 retry_after=retry_after)
 
         if response.status_code in _RETRIABLE_STATUSES:
             # Retry request.

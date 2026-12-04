@@ -532,7 +532,7 @@ class Http429RetryTest(TestCase):
 
     @responses.activate
     def test_retry_after_seconds(self):
-        for header, expected_delay in [("0", 0), ("3", 3)]:
+        for header, expected_delay in [("0", 0.5), ("3", 3)]:
             with self.subTest(header=header):
                 responses.reset()
                 self.sleep.reset_mock()
@@ -569,7 +569,7 @@ class Http429RetryTest(TestCase):
         client.geocode("Sesame St.")
 
         self.assertEqual(2, len(responses.calls))
-        self.sleep.assert_called_once_with(0)
+        self.sleep.assert_called_once_with(0.5)
 
     @responses.activate
     def test_invalid_retry_after_uses_jitter(self):
@@ -592,15 +592,24 @@ class Http429RetryTest(TestCase):
 
     @responses.activate
     def test_http429_timeout_exhaustion(self):
-        self._add_response(429)
-        client = googlemaps.Client(key="AIzaasdf", retry_timeout=1)
+        for headers in [None, {"Retry-After": "0"}]:
+            with self.subTest(headers=headers):
+                responses.reset()
+                self.sleep.reset_mock()
+                self.elapsed = 0
+                self._add_response(429, headers=headers)
+                self._add_response(429, headers=headers)
+                self._add_response(200)
+                client = googlemaps.Client(key="AIzaasdf", retry_timeout=1)
 
-        with self.assertRaises(googlemaps.exceptions.Timeout):
-            client.geocode("Sesame St.")
+                with self.assertRaises(googlemaps.exceptions.Timeout):
+                    client.geocode("Sesame St.")
 
-        self.assertEqual(2, len(responses.calls))
-        self.assertEqual([mock.call(0.5), mock.call(0.5)], self.sleep.call_args_list)
-        self.assertEqual(1, self.elapsed)
+                self.assertEqual(2, len(responses.calls))
+                self.assertEqual(
+                    [mock.call(0.5), mock.call(0.5)], self.sleep.call_args_list
+                )
+                self.assertEqual(1, self.elapsed)
 
     @responses.activate
     def test_retry_after_cannot_exceed_remaining_budget(self):
